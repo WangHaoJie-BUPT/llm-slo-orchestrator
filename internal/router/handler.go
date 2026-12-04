@@ -39,6 +39,8 @@ type TargetConfig struct {
 }
 
 type Handler struct {
+	routeMu  sync.Mutex
+	prefixes prefixHints
 	policyMu sync.RWMutex
 	policy   api.Policy
 	picker   picker.Picker
@@ -52,17 +54,19 @@ type Handler struct {
 }
 
 type target struct {
-	config      TargetConfig
-	baseURL     *url.URL
-	outstanding atomic.Int64
-	healthy     atomic.Bool
-	ready       atomic.Bool
-	checkedAt   atomic.Int64
-	running     atomic.Int64
-	waiting     atomic.Int64
-	kvUsage     atomic.Uint64
-	ttftEWMA    atomic.Int64
-	metricsAt   atomic.Int64
+	config        TargetConfig
+	baseURL       *url.URL
+	outstanding   atomic.Int64
+	prefillTokens atomic.Int64
+	cacheEpoch    uint64
+	healthy       atomic.Bool
+	ready         atomic.Bool
+	checkedAt     atomic.Int64
+	running       atomic.Int64
+	waiting       atomic.Int64
+	kvUsage       atomic.Uint64
+	ttftEWMA      atomic.Int64
+	metricsAt     atomic.Int64
 }
 
 type metrics struct {
@@ -108,6 +112,7 @@ type StatusEndpoint struct {
 	Running           int     `json:"running"`
 	Waiting           int     `json:"waiting"`
 	Outstanding       int     `json:"outstanding"`
+	PrefillTokens     int     `json:"prefillTokens"`
 	KVUsage           float64 `json:"kvUsage"`
 	TTFTEWMAMs        int64   `json:"ttftEwmaMs"`
 	EligibleForPolicy bool    `json:"eligibleForPolicy"`
@@ -206,7 +211,12 @@ func (h *Handler) SetEndpointHealth(endpointID string, healthy bool, checkedAt t
 	if checkedAt.IsZero() {
 		checkedAt = time.Now()
 	}
+	h.routeMu.Lock()
 	previous := selected.healthy.Swap(healthy)
+	if previous && !healthy {
+		selected.cacheEpoch++
+	}
+	h.routeMu.Unlock()
 	selected.checkedAt.Store(checkedAt.UnixNano())
 	if previous != healthy && h.logger != nil {
 		h.logger.Printf("endpoint=%s healthy=%t", endpointID, healthy)
@@ -264,6 +274,7 @@ func (h *Handler) Status() Status {
 			Running:           int(item.running.Load()),
 			Waiting:           int(item.waiting.Load()),
 			Outstanding:       int(item.outstanding.Load()),
+			PrefillTokens:     int(item.prefillTokens.Load()),
 			KVUsage:           math.Float64frombits(item.kvUsage.Load()),
 			TTFTEWMAMs:        time.Duration(item.ttftEWMA.Load()).Milliseconds(),
 			EligibleForPolicy: healthy && ready && fresh,
@@ -316,19 +327,20 @@ func (h *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	selectedPicker := h.picker
 	h.policyMu.RUnlock()
 	sequence := h.sequence.Add(1)
-	routingRequest, err := h.routingRequest(writer, request, sequence, policy.Model)
+	routingRequest, err := h.routingRequest(writer, request, sequence, policy)
 	if err != nil {
 		writeJSONError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
+	writer.Header().Set("X-LLM-Request-ID", routingRequest.ID)
 	if allowed, retryAfter := h.limiter.Allow(routingRequest.Tenant); !allowed {
 		writer.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+		writer.Header().Set("X-LLM-Decision-Reason", "tenant-rate-limit")
 		h.metrics.recordAdmission(string(routingRequest.Priority), "tenant-rate-limit")
 		writeJSONError(writer, http.StatusTooManyRequests, "tenant rate limit exceeded")
 		return
 	}
-	snapshot := h.snapshot(sequence - 1)
-	decision, err := selectedPicker.Pick(routingRequest, snapshot, policy)
+	decision, attemptState, err := h.reserve(routingRequest, sequence-1, policy, selectedPicker, "")
 	if err != nil {
 		if errors.Is(err, picker.ErrNoEligibleEndpoint) {
 			writeJSONError(writer, http.StatusServiceUnavailable, "no eligible backend")
@@ -339,21 +351,20 @@ func (h *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 	if decision.Admission == "reject" {
 		writer.Header().Set("Retry-After", strconv.Itoa(int(policy.Admission.RetryAfter.Seconds())))
+		writer.Header().Set("X-LLM-Decision-Reason", "predicted-slo-violation")
 		h.metrics.recordAdmission(string(routingRequest.Priority), "predicted-slo-violation")
 		writeJSONError(writer, http.StatusTooManyRequests, "request rejected by admission policy")
 		return
 	}
 
 	request.Header.Set("X-Request-ID", routingRequest.ID)
-	h.serveDecision(writer, request, routingRequest, snapshot, decision, policy, selectedPicker)
+	h.serveDecision(writer, request, routingRequest, sequence-1, decision, attemptState, policy, selectedPicker)
 }
 
-func (h *Handler) serveDecision(writer http.ResponseWriter, request *http.Request, routingRequest api.Request, snapshot api.EndpointSnapshot, decision api.Decision, policy api.Policy, selectedPicker picker.Picker) {
+func (h *Handler) serveDecision(writer http.ResponseWriter, request *http.Request, routingRequest api.Request, generation uint64, decision api.Decision, state *attemptReservation, policy api.Policy, selectedPicker picker.Picker) {
 	for attempt := 0; attempt < 2; attempt++ {
-		selected := h.targets[decision.SelectedEndpoint]
-		selected.outstanding.Add(1)
-		status, started, err := h.forward(writer, request, selected, routingRequest, decision, attempt)
-		selected.outstanding.Add(-1)
+		status, started, err := h.forward(writer, request, state.target, routingRequest, decision, attempt, state.observe)
+		state.finish()
 		if err == nil || started {
 			h.metrics.record(decision.SelectedEndpoint, status)
 			h.logAttempt(routingRequest.ID, decision, status, attempt, err)
@@ -361,27 +372,19 @@ func (h *Handler) serveDecision(writer http.ResponseWriter, request *http.Reques
 		}
 		h.metrics.record(decision.SelectedEndpoint, http.StatusBadGateway)
 		h.logAttempt(routingRequest.ID, decision, http.StatusBadGateway, attempt, err)
-		if attempt == 1 {
+		if attempt == 1 || request.Context().Err() != nil {
 			break
 		}
-		retrySnapshot := snapshot
-		retrySnapshot.Generation++
-		retrySnapshot.Endpoints = append([]api.Endpoint(nil), snapshot.Endpoints...)
-		for index := range retrySnapshot.Endpoints {
-			if retrySnapshot.Endpoints[index].ID == decision.SelectedEndpoint {
-				retrySnapshot.Endpoints[index].Healthy = false
-			}
-		}
-		retryDecision, pickErr := selectedPicker.Pick(routingRequest, retrySnapshot, policy)
+		retryDecision, retryState, pickErr := h.reserve(routingRequest, generation+1, policy, selectedPicker, decision.SelectedEndpoint)
 		if pickErr != nil || retryDecision.Admission == "reject" {
 			break
 		}
-		decision = retryDecision
+		decision, state = retryDecision, retryState
 	}
 	writeJSONError(writer, http.StatusBadGateway, "backend request failed before response headers")
 }
 
-func (h *Handler) forward(writer http.ResponseWriter, request *http.Request, selected *target, routingRequest api.Request, decision api.Decision, attempt int) (int, bool, error) {
+func (h *Handler) forward(writer http.ResponseWriter, request *http.Request, selected *target, routingRequest api.Request, decision api.Decision, attempt int, observe func([]byte)) (int, bool, error) {
 	outgoing := request.Clone(request.Context())
 	outgoing.URL.Scheme = selected.baseURL.Scheme
 	outgoing.URL.Host = selected.baseURL.Host
@@ -390,6 +393,7 @@ func (h *Handler) forward(writer http.ResponseWriter, request *http.Request, sel
 	outgoing.Host = selected.baseURL.Host
 	outgoing.Header = request.Header.Clone()
 	removeHopHeaders(outgoing.Header)
+	outgoing.Header.Del("X-Prompt-Tokens")
 	if request.GetBody != nil {
 		body, err := request.GetBody()
 		if err != nil {
@@ -414,7 +418,11 @@ func (h *Handler) forward(writer http.ResponseWriter, request *http.Request, sel
 	writer.Header().Set("X-LLM-Policy-Generation", strconv.FormatUint(decision.PolicyGeneration, 10))
 	writer.Header().Set("X-LLM-Retry-Count", strconv.Itoa(attempt))
 	writer.WriteHeader(response.StatusCode)
-	err = copyResponse(writer, response.Body, strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream"))
+	stream := strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
+	if !stream || response.StatusCode != http.StatusOK {
+		observe = nil
+	}
+	err = copyResponse(writer, response.Body, stream, observe)
 	return response.StatusCode, true, err
 }
 
@@ -428,7 +436,7 @@ func (h *Handler) routingRequest(
 	writer http.ResponseWriter,
 	request *http.Request,
 	sequence uint64,
-	model string,
+	policy api.Policy,
 ) (api.Request, error) {
 	requestID := request.Header.Get("X-Request-ID")
 	if requestID == "" {
@@ -454,7 +462,7 @@ func (h *Handler) routingRequest(
 		result.Deadline = deadline
 	}
 	if request.Method == http.MethodGet {
-		result.Model = model
+		result.Model = policy.Model
 		return result, nil
 	}
 
@@ -473,7 +481,21 @@ func (h *Handler) routingRequest(
 	}
 	result.Model = payload.Model
 	result.PromptTokens = len(body) / 4
-	result.PrefixKey = request.Header.Get("X-Prefix-Key")
+	if request.URL.Path == "/v1/chat/completions" {
+		if policy.UsePromptTokenHeader {
+			if raw := request.Header.Get("X-Prompt-Tokens"); raw != "" {
+				tokens, err := strconv.Atoi(raw)
+				if err != nil || tokens <= 0 || tokens > maxRequestBodyBytes {
+					return api.Request{}, errors.New("invalid X-Prompt-Tokens")
+				}
+				result.PromptTokens = tokens
+			}
+		}
+		result.PrefixKey = request.Header.Get("X-Prefix-Key")
+		if policy.PrefixHintTTL > 0 && len(result.PrefixKey) > 128 {
+			return api.Request{}, errors.New("prefix key is too long")
+		}
+	}
 	return result, nil
 }
 
@@ -491,6 +513,7 @@ func (h *Handler) snapshot(generation uint64) api.EndpointSnapshot {
 			Running:        int(item.running.Load()),
 			Waiting:        int(item.waiting.Load()),
 			Outstanding:    int(outstanding),
+			PrefillTokens:  int(item.prefillTokens.Load()),
 			KVUsage:        math.Float64frombits(item.kvUsage.Load()),
 			TTFTEWMA:       time.Duration(item.ttftEWMA.Load()),
 			PrefixAffinity: item.config.PrefixAffinity,
@@ -584,6 +607,11 @@ func (h *Handler) serveMetrics(writer http.ResponseWriter) {
 			item.outstanding.Load(),
 		)
 	}
+	_, _ = fmt.Fprintf(writer, "# HELP router_backend_prefill_tokens Router-estimated tokens awaiting the first generation delta.\n")
+	_, _ = fmt.Fprintf(writer, "# TYPE router_backend_prefill_tokens gauge\n")
+	for _, item := range h.ordered {
+		_, _ = fmt.Fprintf(writer, "router_backend_prefill_tokens{endpoint=%q} %d\n", item.config.ID, item.prefillTokens.Load())
+	}
 	_, _ = fmt.Fprintf(writer, "# HELP router_backend_metric_age_seconds Seconds since the latest successful backend metric collection.\n")
 	_, _ = fmt.Fprintf(writer, "# TYPE router_backend_metric_age_seconds gauge\n")
 	for _, item := range h.ordered {
@@ -634,11 +662,14 @@ func removeHopHeaders(header http.Header) {
 	}
 }
 
-func copyResponse(writer http.ResponseWriter, reader io.Reader, flush bool) error {
+func copyResponse(writer http.ResponseWriter, reader io.Reader, flush bool, observe func([]byte)) error {
 	buffer := make([]byte, 32*1024)
 	for {
 		count, readErr := reader.Read(buffer)
 		if count > 0 {
+			if observe != nil {
+				observe(buffer[:count])
+			}
 			if _, writeErr := writer.Write(buffer[:count]); writeErr != nil {
 				return writeErr
 			}

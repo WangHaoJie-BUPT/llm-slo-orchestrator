@@ -101,8 +101,11 @@ func (server *fakeServer) completions(writer http.ResponseWriter, request *http.
 		return
 	}
 	var payload struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
+		Model         string `json:"model"`
+		Stream        bool   `json:"stream"`
+		StreamOptions struct {
+			IncludeUsage bool `json:"include_usage"`
+		} `json:"stream_options"`
 	}
 	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 		http.Error(writer, "invalid JSON", http.StatusBadRequest)
@@ -120,7 +123,7 @@ func (server *fakeServer) completions(writer http.ResponseWriter, request *http.
 		requestID = "fake-" + strconv.FormatUint(server.requests.Load(), 10)
 	}
 	if payload.Stream {
-		server.stream(writer, request, requestID)
+		server.stream(writer, request, requestID, payload.StreamOptions.IncludeUsage)
 		return
 	}
 	writer.Header().Set("Content-Type", "application/json")
@@ -140,7 +143,7 @@ func (server *fakeServer) completions(writer http.ResponseWriter, request *http.
 	})
 }
 
-func (server *fakeServer) stream(writer http.ResponseWriter, request *http.Request, requestID string) {
+func (server *fakeServer) stream(writer http.ResponseWriter, request *http.Request, requestID string, includeUsage bool) {
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
 		http.Error(writer, "streaming unsupported", http.StatusInternalServerError)
@@ -164,6 +167,10 @@ func (server *fakeServer) stream(writer http.ResponseWriter, request *http.Reque
 		if !sleep(request.Context(), server.tokenDelay) {
 			return
 		}
+	}
+	if includeUsage {
+		_, _ = fmt.Fprint(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(writer, "data: {\"choices\":[],\"usage\":{\"completion_tokens\":2}}\n\n")
 	}
 	_, _ = writer.Write([]byte("data: [DONE]\n\n"))
 	flusher.Flush()

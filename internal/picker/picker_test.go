@@ -113,3 +113,13 @@ func testPolicy(strategy string) api.Policy {
 		Fairness: api.FairnessPolicy{TenantBurst: 8, TenantRatePerSecond: 2},
 	}
 }
+
+func TestSLOAwareAcceptDoesNotRejectSlowBatch(t *testing.T) {
+	policy := testPolicy("slo-prefix-affinity")
+	policy.Admission.MaxPredictedTTFT = time.Millisecond
+	policy.Admission.LowPriorityAction = "accept"
+	decision, err := (SLOAware{}).Pick(api.Request{Priority: api.PriorityBatchLow}, testSnapshot(), policy)
+	if err != nil || decision.Admission != "accept" {
+		t.Fatalf("accept policy: decision=%+v error=%v", decision, err)
+	}
+}

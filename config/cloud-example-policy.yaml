@@ -1,0 +1,28 @@
+apiVersion: inference.bupt.dev/v1alpha1
+kind: InferenceSLOPolicy
+metadata:
+  name: cloud-qwen25-7b
+spec:
+  model: qwen2.5-7b-instruct
+  objectives:
+    ttftP95Ms: 800
+    tpotP95Ms: 80
+    availability: 0.995
+  routing:
+    strategy: round-robin
+    weights:
+      queue: 35
+      ttftRisk: 35
+      prefix: 20
+      utilization: 10
+    metricFreshnessSeconds: 15
+    prefixHintTTLSeconds: 0
+    prefillTokenPenaltyMsPerK: 0
+    usePromptTokenHeader: true
+  admission:
+    maxPredictedTTFTMs: 1200
+    lowPriorityAction: accept
+    retryAfterSeconds: 2
+  fairness:
+    tenantBurst: 256
+    tenantRatePerSecond: 1000
