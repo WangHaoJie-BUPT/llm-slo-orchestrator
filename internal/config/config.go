@@ -38,9 +38,12 @@ type Objectives struct {
 }
 
 type Routing struct {
-	Strategy               string  `yaml:"strategy"`
-	Weights                Weights `yaml:"weights"`
-	MetricFreshnessSeconds int64   `yaml:"metricFreshnessSeconds"`
+	Strategy                  string  `yaml:"strategy"`
+	Weights                   Weights `yaml:"weights"`
+	MetricFreshnessSeconds    int64   `yaml:"metricFreshnessSeconds"`
+	PrefixHintTTLSeconds      int64   `yaml:"prefixHintTTLSeconds"`
+	PrefillTokenPenaltyMsPerK int64   `yaml:"prefillTokenPenaltyMsPerK"`
+	UsePromptTokenHeader      bool    `yaml:"usePromptTokenHeader"`
 }
 
 type Weights struct {
@@ -116,10 +119,17 @@ func (d Document) Policy() (api.Policy, error) {
 		return api.Policy{}, fmt.Errorf("unsupported lowPriorityAction %q", d.Spec.Admission.LowPriorityAction)
 	}
 
+	if d.Spec.Routing.PrefixHintTTLSeconds < 0 || d.Spec.Routing.PrefixHintTTLSeconds > 86400 ||
+		d.Spec.Routing.PrefillTokenPenaltyMsPerK < 0 || d.Spec.Routing.PrefillTokenPenaltyMsPerK > 60000 {
+		return api.Policy{}, errors.New("prefix hint TTL must be in [0, 86400] seconds and prefill token penalty in [0, 60000] ms per 1000 tokens")
+	}
 	policy := api.Policy{
-		Model:           d.Spec.Model,
-		Strategy:        d.Spec.Routing.Strategy,
-		MetricFreshness: time.Duration(d.Spec.Routing.MetricFreshnessSeconds) * time.Second,
+		Model:                   d.Spec.Model,
+		Strategy:                d.Spec.Routing.Strategy,
+		MetricFreshness:         time.Duration(d.Spec.Routing.MetricFreshnessSeconds) * time.Second,
+		PrefixHintTTL:           time.Duration(d.Spec.Routing.PrefixHintTTLSeconds) * time.Second,
+		PrefillTokenPenaltyPerK: time.Duration(d.Spec.Routing.PrefillTokenPenaltyMsPerK) * time.Millisecond,
+		UsePromptTokenHeader:    d.Spec.Routing.UsePromptTokenHeader,
 		Objectives: api.Objectives{
 			TTFTP95:      time.Duration(d.Spec.Objectives.TTFTP95Ms) * time.Millisecond,
 			TPOTP95:      time.Duration(d.Spec.Objectives.TPOTP95Ms) * time.Millisecond,

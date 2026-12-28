@@ -33,6 +33,7 @@ type Endpoint struct {
 	Running        int
 	Waiting        int
 	Outstanding    int
+	PrefillTokens  int
 	KVUsage        float64
 	TTFTEWMA       time.Duration
 	PrefixAffinity float64
@@ -73,14 +74,17 @@ type FairnessPolicy struct {
 }
 
 type Policy struct {
-	Generation      uint64
-	Model           string
-	Strategy        string
-	MetricFreshness time.Duration
-	Objectives      Objectives
-	Weights         RoutingWeights
-	Admission       AdmissionPolicy
-	Fairness        FairnessPolicy
+	Generation              uint64
+	Model                   string
+	Strategy                string
+	MetricFreshness         time.Duration
+	PrefixHintTTL           time.Duration
+	PrefillTokenPenaltyPerK time.Duration
+	UsePromptTokenHeader    bool
+	Objectives              Objectives
+	Weights                 RoutingWeights
+	Admission               AdmissionPolicy
+	Fairness                FairnessPolicy
 }
 
 func (p Policy) Validate() error {
@@ -95,6 +99,9 @@ func (p Policy) Validate() error {
 	}
 	if p.MetricFreshness <= 0 {
 		return errors.New("metric freshness must be positive")
+	}
+	if p.PrefixHintTTL < 0 || p.PrefillTokenPenaltyPerK < 0 {
+		return errors.New("prefix TTL and prefill penalty cannot be negative")
 	}
 	if p.Weights.Sum() != 100 {
 		return fmt.Errorf("routing weights must sum to 100, got %d", p.Weights.Sum())

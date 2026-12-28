@@ -88,8 +88,12 @@ func (SLOAware) Pick(request api.Request, snapshot api.EndpointSnapshot, policy 
 	var selectedContributions []api.FeatureContribution
 	for _, endpoint := range candidates {
 		queue := clamp(float64(endpoint.Running+endpoint.Waiting) / 16)
-		ttftRisk := clamp(float64(predictedTTFT(endpoint, request)) / float64(policy.Objectives.TTFTP95))
-		prefixPenalty := clamp(1 - endpoint.PrefixAffinity)
+		ttftRisk := clamp(float64(predictedTTFT(endpoint, request, policy)) / float64(policy.Objectives.TTFTP95))
+		affinity := endpoint.PrefixAffinity
+		if policy.PrefixHintTTL > 0 && (ttftRisk >= 1 || endpoint.KVUsage >= 0.9) {
+			affinity = 0
+		}
+		prefixPenalty := clamp(1 - affinity)
 		utilization := clamp(endpoint.KVUsage)
 		contributions := []api.FeatureContribution{
 			contribution("queue", queue, policy.Weights.Queue),
@@ -110,8 +114,7 @@ func (SLOAware) Pick(request api.Request, snapshot api.EndpointSnapshot, policy 
 
 	result := decision(request, snapshot, policy, selected, len(candidates), "minimum-weighted-slo-risk")
 	result.Contributions = selectedContributions
-	result.PredictedTTFT = predictedTTFT(selected, request)
-	if request.Priority == api.PriorityBatchLow && result.PredictedTTFT > policy.Admission.MaxPredictedTTFT {
+	if policy.Admission.LowPriorityAction == "reject" && request.Priority == api.PriorityBatchLow && result.PredictedTTFT > policy.Admission.MaxPredictedTTFT {
 		result.Admission = "reject"
 	}
 	return result, nil
@@ -168,20 +171,21 @@ func decision(
 		SelectedEndpoint: selected.ID,
 		CandidateCount:   candidateCount,
 		Reason:           reason,
-		PredictedTTFT:    predictedTTFT(selected, request),
+		PredictedTTFT:    predictedTTFT(selected, request, policy),
 		MetricAge:        selected.MetricAge,
 		Admission:        "accept",
 	}
 }
 
-func predictedTTFT(endpoint api.Endpoint, request api.Request) time.Duration {
+func predictedTTFT(endpoint api.Endpoint, request api.Request, policy api.Policy) time.Duration {
 	base := endpoint.TTFTEWMA
 	if base <= 0 {
 		base = 25 * time.Millisecond
 	}
 	queuePenalty := time.Duration(endpoint.Outstanding+endpoint.Waiting) * 10 * time.Millisecond
 	promptPenalty := time.Duration(request.PromptTokens/128) * time.Millisecond
-	return base + queuePenalty + promptPenalty
+	prefillPenalty := time.Duration(float64(endpoint.PrefillTokens) / 1000 * float64(policy.PrefillTokenPenaltyPerK))
+	return base + queuePenalty + promptPenalty + prefillPenalty
 }
 
 func contribution(feature string, value float64, weight int) api.FeatureContribution {

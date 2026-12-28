@@ -1,0 +1,72 @@
+{
+  "run_id": "w6-4gpu-20261205",
+  "evidence_level": "L3",
+  "git_commit": "9d49052470cf360b19ed442559719f0c86821cb6",
+  "git_dirty": false,
+  "model": "qwen2.5-7b-instruct",
+  "model_revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+  "dtype": "bfloat16",
+  "vllm_version": "0.25.1",
+  "model_shards_sha256": {
+    "model-00001-of-00004.safetensors": "a1333e6293854747c481288ea83b348226af178dd565c49b6f9495ba1966aba7",
+    "model-00002-of-00004.safetensors": "f5d25a2772cb825164a2a2c0fb6d51a87e282abf21e4dd75bc5cfb3cd0ea6185",
+    "model-00003-of-00004.safetensors": "8efdec4c1bc12317ae1a38dc42b595ce777738a64deea3fcb8a0a91381bcdfd5",
+    "model-00004-of-00004.safetensors": "1a72d403cdf0c1ec3cb7f289f17b394a01e64394c2e9b3c0f94dbce3faf879bd"
+  },
+  "versions_lock_sha256": "756a75bb311cb6b18700c1a75b9dfb20712972db0d2fa81fd2ecfee188334eba",
+  "topology": {
+    "hosts": 1,
+    "accelerators": 4,
+    "gpu_model": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "tensor_parallel_size_per_replica": 1
+  },
+  "metrics_interval": "2s",
+  "max_model_len": 4096,
+  "gpu_memory_utilization": 0.85,
+  "start_utc": "2026-12-05T10:33:34.639876+00:00",
+  "end_utc": "2026-12-05T12:47:44.546135+00:00",
+  "seeds": {
+    "h1": [
+      4211,
+      4212,
+      4213,
+      4214,
+      4215
+    ],
+    "h2": [
+      4711,
+      4712,
+      4713,
+      4714,
+      4715
+    ],
+    "h3": [
+      4451,
+      4452,
+      4453,
+      4454,
+      4455
+    ],
+    "h4": [
+      4611,
+      4612,
+      4613,
+      4614,
+      4615
+    ],
+    "fault": [
+      4210
+    ]
+  },
+  "cleanup": "GPU replica supervisor stopped and cloud instance confirmed powered off",
+  "local_raw_archives": {
+    "w6-4gpu-20261205-evidence.zip": {
+      "sha256": "e78152e75ae3f60282baf097c98fc1c920cefd618b45b1444b88da704dfbbed5",
+      "bytes": 26675993
+    },
+    "w6-4gpu-20261205-remaining-evidence.zip": {
+      "sha256": "d21fcdb049160a8bd1dfb3306f74d525691ae07124b0e580b2cb751c5f7b7ca1",
+      "bytes": 70918243
+    }
+  }
+}

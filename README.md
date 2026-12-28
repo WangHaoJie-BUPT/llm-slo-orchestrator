@@ -22,9 +22,29 @@ starts. W5 adds an embedded operator console for live topology, streaming
 request demonstration, bounded evidence access, and explicitly enabled local
 controls. The core local demonstration is automated and runtime-validated.
 
+## Four-GPU benchmark
+
+W6 covers **101 replays and 250,618 measured requests** on four independent
+vLLM replicas of Qwen2.5-7B-Instruct, one per RTX PRO 6000 Blackwell GPU.
+Each run used one host. A request counted toward goodput only if it
+completed with TTFT ≤ 800 ms and TPOT ≤ 80 ms.
+
+| Workload | Median result across five paired traces |
+| --- | --- |
+| Overload at 72 requests/s | Online SLO attainment rose 94.26 percentage points with admission control. The median batch rejection rate was 26.24%. |
+| Hot prefixes at 80 requests/s | Turning on routing affinity cut goodput by 21.50 requests/s with almost no change in cache hit rate. |
+| One replica lost at 48 requests/s | SLO attainment fell from 100% to 54.24% between removal and readmission. Median removal time was 3.77 s. |
+
+[W6 benchmark and methods (中文)](docs/reports/w6-4gpu-l3-benchmark.md) ·
+[Initial results](evidence/w6-4gpu-20261205/summary.json) ·
+[Follow-up results](evidence/w6-followup-20261205/summary.json) ·
+[Evidence inventory](docs/reports/generated-status.md)
+
+![Paired changes in TTFT, hotspot goodput and SLO attainment during replica loss](docs/reports/figures/w6/w6-followup-results.png)
+
 ## Scope
 
-The four-week portfolio release will provide:
+The project includes the following components.
 
 - an OpenAI-compatible streaming router written in Go;
 - pluggable round-robin, random, least-outstanding, and SLO-aware pickers;
@@ -278,11 +298,13 @@ Each command writes per-stage logs and a `summary.json` under
 The presenter runbook is in `docs/demo/8-minute.md`, and the implemented and
 pending fault coverage is in `docs/testing/fault-matrix.md`.
 
-The fixed H1-H4 experiment contract is validated by `make verify`. H1-H3 remain
-`mechanics-only` locally because policy benefit comparisons require two
-independent real accelerator endpoints (L3). H4 admission components are
-validated locally; a controlled mixed-priority real-model campaign remains a
-separate experiment.
+`make verify` checks the fixed H1-H4 experiment contract. Local fake-backend
+runs cover mechanics and component behavior. The separate W6 real-model
+campaign compares routing, admission and process recovery. At 20 requests/s,
+SLO scoring improved goodput by 11.08 requests/s against this implementation
+of `least-queue`. Its ID-based tie-break sent all 3,566 baseline requests to
+just two of four replicas. The comparison cannot isolate the scoring benefit
+from the baseline imbalance.
 
 ## Evidence Boundary
 

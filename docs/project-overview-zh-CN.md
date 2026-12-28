@@ -8,7 +8,7 @@
 | 项目定位 | 面向自托管 vLLM 推理服务的 SLO 感知路由、准入控制、故障恢复与性能证据系统 |
 | 主要语言 | Go、Python、YAML |
 | 运行平台 | Windows 11 + WSL2 Ubuntu + Docker Desktop + NVIDIA GPU |
-| 当前状态 | 核心功能完成，本机真实模型 L2 演示通过 |
+| 当前状态 | 本机 L2 演示通过，云端四卡策略对照达到 L3 |
 | 目标岗位 | AI Infra、推理服务、云原生后端、Go 后端、性能工程、平台工程 |
 
 LLM SLO Orchestrator 不是一个简单的模型 API 包装器。它关注的是大模型
@@ -160,7 +160,8 @@ sequenceDiagram
 | `X-Request-ID` | 请求标识，用于确定性随机和日志关联 | 缺失时由 router 生成 |
 | `X-Request-Priority` | `online-high`、`online-normal`、`batch-low` | `online-normal` |
 | `X-Tenant-ID` | 租户隔离和限流键 | `default`，最大 128 字符 |
-| `X-Prefix-Key` | 前缀亲和输入 | 当前保留给亲和信息接入 |
+| `X-Prefix-Key` | 按模型、租户和前缀键查找端点提示 | TTL 为正时最多 128 字节 |
+| `X-Prompt-Tokens` | 聊天请求的输入 token 数 | 需开启 `usePromptTokenHeader`，由可信客户端提供正整数 |
 
 路由器会返回以下可解释响应头：
 
@@ -172,9 +173,7 @@ sequenceDiagram
 | `X-LLM-Policy-Generation` | 策略 generation |
 | `X-LLM-Retry-Count` | 当前请求实际重试次数，正常为 0，安全重试后为 1 |
 
-请求体通过 8 MiB 上限保护。POST 请求必须是合法 JSON；prompt token 数当前以
-请求体字节数除以 4 进行轻量估算，这适合路由启发式，不等价于模型 tokenizer
-的精确计数。
+POST 请求体上限为 8 MiB，必须是合法 JSON。默认将请求体字节数除以 4 估算输入长度。W6 启用了输入长度请求头，由固定版本的 tokenizer 对应用聊天模板后的输入计数。Router 在转发时移除 `X-Prompt-Tokens`。
 
 ## 6. 路由策略
 
@@ -210,8 +209,7 @@ sequenceDiagram
 
 ### 6.5 Least Queue
 
-选择 vLLM `num_requests_waiting` 最小的端点。它更直接地关注推理引擎排队状态，
-但依赖新鲜、可信的后端 metrics。
+选择 vLLM `num_requests_waiting` 最小的端点。并列时使用按 ID 排序后的首个候选。W6 的 H2 五轮基线将 3,566 个测量请求全部分给了前两个端点。等待队列为零时，副本仍可能有许多运行中的请求。
 
 ### 6.6 SLO Prefix Affinity
 
@@ -232,17 +230,18 @@ score = queue * Wqueue
 当前示例权重为 queue 35%、TTFT risk 35%、prefix 20%、utilization 10%。同分时
 按 endpoint ID 确定性选择。
 
-预测 TTFT 使用近期 EWMA、outstanding/waiting 惩罚和 prompt 长度惩罚组合：
+预计首 Token 延迟采用以下启发式公式，缺少有效 EWMA 时基值为 25 ms。
 
 ```text
-predictedTTFT = ttftEWMA
+predictedTTFT = baseTTFT
               + (outstanding + waiting) * 10 ms
               + floor(promptTokens / 128) * 1 ms
+              + prefillTokens / 1000 * prefillTokenPenaltyMsPerK * 1 ms
 ```
 
-当前 prefix key 已完成请求解析，picker 也支持 `PrefixAffinity` 特征，但真实
-运行时的 prefix-cache 命中率适配器尚未接入。因此本机只能验证 H3 机制，不能
-宣称真实前缀性能收益。
+选卡和本地预留在同一临界区完成，随后释放锁再发起后端请求。启用在途输入惩罚时，Router 在读到首个非空生成内容时释放输入预留，提前失败则随这次尝试清理。outstanding 在转发结束时释放。
+
+启用亲和后，Router 在观察到首个生成内容时更新最多 4,096 项的前缀提示表。端点健康状态转为失败时旧提示失效。若预计 TTFT 达到目标或 KV 使用率达到 90%，Picker 忽略该端点的亲和优势。实际缓存命中率另由 vLLM 的命中和查询 token 计数增量计算。
 
 ## 7. 两层准入控制
 
@@ -261,9 +260,7 @@ predictedTTFT = ttftEWMA
 
 ### 7.2 SLO 风险准入
 
-当 `batch-low` 请求的 predicted TTFT 超过 `maxPredictedTTFTMs` 时，当前主策略
-拒绝请求并返回 429。在线请求继续参与路由，目标是让低优先级 batch 在拥塞时
-主动让位。
+当 `lowPriorityAction` 为 `reject` 且选中端点的预测 TTFT 严格超过 `maxPredictedTTFTMs` 时，SLO 策略对 `batch-low` 返回 429。W6 的 H4 把阈值固定为 800 ms，只切换低优先级动作。每租户限流另设为每秒 1,000 次、突发 256，未触发。
 
 准入结果记录为：
 
@@ -495,21 +492,22 @@ kind 路径证明 Kubernetes wiring 和控制面闭环，不能替代真实模�
 | L3 | 两个独立真实端点 | 多端点策略对照实验 |
 | L4 | 第二种硬件平台 | 跨硬件兼容性差异 |
 
-当前仓库跟踪 7 次正式运行，全部通过，最高为 L2。更高等级环境不会自动使
-低等级实验升级，必须存在匹配实验和原始记录。
+W6 共完成 101 轮正式回放、250,618 次测量请求。每轮在一台主机上用四张 RTX PRO 6000、四个独立 vLLM 副本和 Qwen2.5-7B-Instruct 完成 L3 多端点对照。报告附带运行清单、配对结果、图表和原始归档哈希。 [W6 四卡报告](reports/w6-4gpu-l3-benchmark.md)
 
 ### 15.2 H1-H4 假设
 
 | 假设 | 内容 | 当前状态 |
 | --- | --- | --- |
-| H1 | 异步混合长度下 least-outstanding 的尾部 TTFT 优于 round-robin | 本机 mechanics-only，收益需要 L3 |
-| H2 | 接近饱和时 SLO-risk 提升 goodput，而非只增加拒绝率 | 本机 mechanics-only，收益需要 L3 |
-| H3 | 重复前缀时 bounded affinity 改善 TTFT，热点时让位于 queue | 本机 mechanics-only，收益需要 L3 |
-| H4 | priority/admission 保护 online SLO，同时维持可解释 batch 完成率 | 组件已验证，完整 mixed-priority L2 campaign 待补 |
+| H1 | 异步混合长度下 least-outstanding 的尾部 TTFT 优于 round-robin | 48 请求/秒时，least-outstanding 的 TTFT p95 高 45.49 ms，Goodput 相同 |
+| H2 | 接近饱和时 SLO-risk 提升 goodput，而非只增加拒绝率 | 20 请求/秒时，相对平局按 ID 选卡的 `least-queue`，Goodput 配对提升中位数为 11.08 请求/秒，两组均无 429 |
+| H3 | 重复前缀时 bounded affinity 改善 TTFT，热点时让位于 queue | 24 请求/秒时，亲和提高命中率和 TTFT p95。80 请求/秒热点下命中率几乎不变，Goodput 下降 21.50 请求/秒 |
+| H4 | priority/admission 保护 online SLO，同时维持可解释 batch 完成率 | 72 请求/秒时，在线 SLO 达标率配对中位数提高 94.26 个百分点，批请求拒绝比例中位数为 26.24% |
 
-固定实验维度包括：constant/Poisson/burst arrivals，128/1K/4K prompt，
+实验契约列出 constant/Poisson/burst arrivals、128/1K/4K prompt，
 64/256/512 output，0%/50%/80% prefix reuse，三种 priority，以及相对校准容量
 0.5x、0.8x、1.0x、1.2x。正式对照要求至少 5 次重复。
+
+W6 还在每秒 48 个请求下交叉比较了采集周期和在途输入惩罚。采用预设的每千 token 10 ms 惩罚后，2 秒与 500 ms 采集周期下 TTFT p95 的配对中位数分别降低 59.05 和 115.58 ms。Goodput 持平。该系数未经过拟合。
 
 ### 15.3 W1 容量结果
 
@@ -741,11 +739,11 @@ reconciliation check 能检测漂移。
 
 ### 22.3 面试中需要主动说明的边界
 
-- 当前只有一个真实 GPU endpoint，因此不能宣称 H1-H3 的策略性能收益；
+- 本机提供单 GPU 推理路径。W6 提供单节点四真实端点的配对结果；
 - kind 使用 fake backend，证明的是 Kubernetes wiring；
-- 16 req/s 是最高测试点，不是饱和吞吐；
-- prefix feature 接口和打分已存在，但真实 cache-affinity 数据源仍待接入；
-- H4 组件正确性已验证，完整 mixed-priority L2 压测仍是下一阶段实验。
+- 16 req/s 是 W1 单卡容量曲线的最高测试点。W6 的 H2 则用 `least-queue` 单独标定负载。
+- W6 使用按请求更新的前缀亲和提示，vLLM 指标用于计算实际命中率；
+- 24 请求/秒故障轮的全窗达标率为 99.54%。48 请求/秒时，从摘除到重新入池的达标率中位数为 54.24%，相同时间窗的无故障对照为 100%。
 
 主动说明这些边界不会削弱项目，反而能够体现实验设计和工程判断能力。
 
@@ -766,11 +764,9 @@ reconciliation check 能检测漂移。
 
 ### 23.2 优先级最高的增强
 
-1. 完成真实 mixed-priority H4 campaign，输出 online SLO goodput、batch completion
-   rate 和 rejection breakdown。
-2. 获得第二个独立真实 accelerator endpoint，执行 H1-H3 至少 5 次重复的 L3
-   对照实验。
-3. 从 vLLM prefix cache 或请求前缀统计中生成动态 `PrefixAffinity`。
+1. 对照轮询和并列时轮转的最短队列策略，分离 H2 评分收益与基线偏斜。
+2. 记录逐请求的亲和候选及避让原因，验证持续排队至少 5 秒的场景。
+3. 评估使用 vLLM 缓存驻留信号刷新 Router 的前缀提示。
 4. 引入 histogram/trace exemplar，关联 client latency、router decision 和 backend
    metrics。
 5. 接入 Gateway API Inference Extension，将 standalone picker 迁移到标准化控制面。
@@ -783,10 +779,7 @@ LLM SLO Orchestrator 已经完成一个可运行、可测试、可观测、可�
 中最容易出错的边界显式化：负载不均、指标过期、端点故障、租户公平、低优先级
 准入、SSE 重放风险以及实验结论的证据等级。
 
-当前本机能够完整展示 L0/L1 机制和单 RTX 5070 Ti 的 L2 真实模型路径。H1-H3
-多端点性能收益仍被严格锁定在 L3，不因项目演示成功而被夸大。这种实现与证据
-边界并重的方式，使项目适合作为 AI Infra、推理平台、云原生后端和性能工程方向
-的秋招作品。
+本机展示 L0/L1 机制和 RTX 5070 Ti 单端点 L2 推理路径。W6 的 L3 报告保存四个真实端点的策略对照、流式故障恢复和每项观测的负载条件。 [W6 四卡报告](reports/w6-4gpu-l3-benchmark.md)
 
 ## 25. 相关文档
 

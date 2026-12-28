@@ -1,0 +1,55 @@
+{
+  "run_id": "w6-followup-20261205",
+  "evidence_level": "L3",
+  "git_commit": "9d49052470cf360b19ed442559719f0c86821cb6",
+  "model_revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+  "dtype": "bfloat16",
+  "vllm_version": "0.25.1",
+  "max_model_len": 4096,
+  "gpu_memory_utilization": 0.85,
+  "git_dirty": false,
+  "model": "qwen2.5-7b-instruct",
+  "topology": {
+    "hosts": 1,
+    "accelerators": 4,
+    "tensor_parallel_size_per_replica": 1,
+    "gpu_model": "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+  },
+  "start_utc": "2026-12-05T13:58:33.760098+00:00",
+  "end_utc": "2026-12-05T15:13:29.614471+00:00",
+  "seeds": {
+    "ablation": [
+      4801,
+      4802,
+      4803,
+      4804,
+      4805
+    ],
+    "hotspot": [
+      4851,
+      4852,
+      4853,
+      4854,
+      4855
+    ],
+    "fault": [
+      4901,
+      4902,
+      4903,
+      4904,
+      4905
+    ]
+  },
+  "rates_rps": {
+    "ablation": 48,
+    "hotspot": 80,
+    "fault": 48
+  },
+  "prefill_penalty_ms_per_k_exploratory": 10,
+  "local_raw_archives": {
+    "w6-followup-20261205.tar.gz": {
+      "sha256": "bdf8083215ae761528789c48e70fcfe27d5b8c88dab6fe69bd7c78c940353a60",
+      "bytes": 124724539
+    }
+  }
+}

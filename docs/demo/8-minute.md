@@ -9,9 +9,9 @@ operator console, then open `http://127.0.0.1:8090`.
 
 ## 0:00-0:45 - Scope and evidence
 
-Open the console Evidence view and select the experiment boundary report. State that
-the workstation supplies L0/L1 and single-endpoint L2 proof. H1-H3 benefits are
-not claimed because they require two independent real endpoints (L3).
+Open the console Evidence view and select the experiment boundary report. The
+workstation supplies L0/L1 and single-endpoint L2 evidence. The W6 report records
+paired policy comparisons on four independent real endpoints on one host.
 
 ## 0:45-1:45 - Real model path
 
@@ -58,5 +58,8 @@ source evidence.
 ## 7:20-8:00 - Limits and reproduction
 
 Open the demo `summary.json`, then finish with `make verify`, `make demo`, and
-`make demo-real`. State the remaining work plainly: an L2 mixed-priority H4
-campaign and an L3 two-real-endpoint H1-H3 campaign.
+`make demo-real`. Use the W6 report to discuss the observed mixed-priority and
+routing results. At 48 requests/s, contrast median removal time (3.77 s) with
+SLO attainment while a replica was out of service (54.24% versus 100% in the
+matched control window). Explain how a fast health check still leaves a capacity gap.
+[W6 benchmark](../reports/w6-4gpu-l3-benchmark.md).
