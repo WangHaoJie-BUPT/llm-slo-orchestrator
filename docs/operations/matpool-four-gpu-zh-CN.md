@@ -1,5 +1,7 @@
 # 矩池云四卡实验运行手册
 
+这份手册是部署示例。W6 正式回放使用 AutoDL，采用独立缓存盐、不同的预热窗口和故障时间。实测配置、异步客户端及标定规则见 [W6 四卡报告](../reports/w6-4gpu-l3-benchmark.md)。
+
 ## 实验基线
 
 首轮使用一台四卡 Linux 主机、四张同型号 GPU、四个独立 vLLM 副本和一个 Go Router。每个副本使用单卡，`tensor_parallel_size=1`。默认模型名为 `qwen2.5-7b-instruct`，模型权重与 tokenizer 使用同一 revision 的本地快照。Router、vLLM 和压测客户端在同一主机，通过回环地址连接。报告按实际拓扑称为单节点四 GPU 多实例实验。

@@ -5,10 +5,10 @@ This file is generated from tracked `evidence/*/summary.json` files. Run
 
 ## Summary
 
-- Runs: 7
-- Passed: 7
+- Runs: 9
+- Passed: 9
 - Failed: 0
-- Highest evidence level represented: L2
+- Highest evidence level represented: L3
 
 ## Runs
 
@@ -21,6 +21,8 @@ This file is generated from tracked `evidence/*/summary.json` files. Run
 | [`w2-kind-20260726T182748+0800`](../../evidence/w2-kind-20260726T182748+0800/summary.json) | L1 | passed | 7 | 0 |
 | [`w2-router-gpu-20260724T014708+0800`](../../evidence/w2-router-gpu-20260724T014708+0800/summary.json) | L2 | passed | 6 | 0 |
 | [`w3-fault-20260727T011604+0800`](../../evidence/w3-fault-20260727T011604+0800/summary.json) | L1 | passed | 6 | 0 |
+| [`w6-4gpu-20261205`](../../evidence/w6-4gpu-20261205/summary.json) | L3 | passed | 8 | 0 |
+| [`w6-followup-20261205`](../../evidence/w6-followup-20261205/summary.json) | L3 | passed | 6 | 0 |
 
 ## Claim Boundary
 

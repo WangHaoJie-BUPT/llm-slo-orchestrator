@@ -6,10 +6,10 @@ it to L2 or L3.
 
 | Fault | Expected behavior | Automated evidence | Level | Remaining production gap |
 | --- | --- | --- | --- | --- |
-| Endpoint process crash | Health thresholds remove the endpoint, survivor carries traffic, recovered endpoint re-enters | `make fault-smoke` | L1 | Repeat with independent real accelerator endpoints and network fault injection |
+| Endpoint process crash | Health thresholds remove the endpoint, survivor carries traffic, recovered endpoint re-enters | `make fault-smoke`; [W6 four-to-three drills at 24 and 48 requests/s](../reports/w6-4gpu-l3-benchmark.md) | L1, L3 | Test network partitions and host loss across nodes |
 | Stale backend metrics | Picker excludes endpoint after freshness TTL; failed scrape does not refresh age | Go tests for metrics collection and picker freshness | L0 | Validate under delayed and lossy production telemetry |
-| Transport failure before response headers | Router retries once on an alternate healthy endpoint and reports `X-LLM-Retry-Count: 1` | Go router tests | L0 | Inject proxy resets against real endpoints |
-| Mid-stream disconnect | Router terminates the response and never replays after client-visible SSE bytes | Go router tests; backup request count remains zero | L0 | Validate client behavior and real engine disconnect signatures |
+| Transport failure before response headers | Router retries once on an alternate healthy endpoint and reports `X-LLM-Retry-Count: 1` | Go router tests; W6 vLLM process crash request IDs | L0, L3 | Inject proxy resets against real endpoints |
+| Mid-stream disconnect | Router stops retrying once it receives backend response headers | Go router tests; W6 logs show one backend attempt for all 179 interrupted streams | L0, L3 | Verify disconnect behavior with other client and proxy configurations |
 | Tenant overload | Bounded token bucket returns 429 and `Retry-After`; tenant IDs stay out of metric labels | Go admission and router tests | L0 | Run a sustained multi-tenant fairness campaign |
 | Long prompt flood | Admission and queue-aware picker mechanics remain bounded | Policy and component tests only | L0 | Run calibrated 4K-prompt mixed-priority load on real endpoints |
 
